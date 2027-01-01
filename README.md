@@ -47,20 +47,20 @@ await new Promise<void>(resolve => rootLogger.flush(() => resolve()))
 
 ### `LoggerOptions`
 
-| Option        | Type                                                                          | Default                                         | Notes                                                                                               |
-| ------------- | ----------------------------------------------------------------------------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `app`         | `string`                                                                      | —                                               | Application label in bindings and `[app::module::context]` pretty prefix                            |
-| `module`      | `string`                                                                      | —                                               | Module/domain label                                                                                 |
-| `context`     | `string`                                                                      | —                                               | Class/component label                                                                               |
-| `bindings`    | `Record<string, unknown>`                                                     | —                                               | Additional static key-value bindings merged onto every record                                       |
-| `level`       | `"trace" \| "debug" \| "info" \| "warn" \| "error" \| "fatal" \| "silent"`    | `LOG_LEVEL` or env default                      | Overrides `LOG_LEVEL`                                                                               |
-| `format`      | `"json" \| "pretty"`                                                          | `LOG_FORMAT` / `LOG_HUMAN` / env default        | Overrides env vars                                                                                  |
-| `sync`        | `boolean`                                                                     | `true` when `NODE_ENV === "test"`, else `false` | Synchronous stdout writes                                                                           |
-| `destination` | `DestinationStream`                                                           | stdout                                          | Custom Pino stream (files, stderr, memory buffers)                                                  |
-| `redact`      | `false \| string[] \| { paths: string[]; censor?: string; remove?: boolean }` | `DEFAULT_REDACT_PATHS`                          | Passing an array or object **replaces** defaults; spread `[...DEFAULT_REDACT_PATHS, ...]` to extend |
-| `mixin`       | `() => Record<string, unknown>`                                               | —                                               | Dynamic per-log fields (e.g. `createLogContext().mixin`)                                            |
-| `errorMode`   | `"full" \| "safe"`                                                            | `"full"`                                        | `"safe"` logs only `{ type, code }` and strips messages/stacks                                      |
-| `env`         | `Record<string, string \| undefined>`                                         | `process.env`                                   | Deterministic env map override for tests                                                            |
+| Option        | Type                                                                                                                                     | Default                                         | Notes                                                                             |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- | --------------------------------------------------------------------------------- |
+| `app`         | `string`                                                                                                                                 | —                                               | Application label in bindings and `[app::module::context]` pretty prefix          |
+| `module`      | `string`                                                                                                                                 | —                                               | Module/domain label                                                               |
+| `context`     | `string`                                                                                                                                 | —                                               | Class/component label                                                             |
+| `bindings`    | `Record<string, unknown>`                                                                                                                | —                                               | Additional static key-value bindings merged onto every record                     |
+| `level`       | `"trace" \| "debug" \| "info" \| "warn" \| "error" \| "fatal" \| "silent"`                                                               | `LOG_LEVEL` or env default                      | Overrides `LOG_LEVEL`                                                             |
+| `format`      | `"json" \| "pretty"`                                                                                                                     | `LOG_FORMAT` / `LOG_HUMAN` / env default        | Overrides env vars                                                                |
+| `sync`        | `boolean`                                                                                                                                | `true` when `NODE_ENV === "test"`, else `false` | Synchronous stdout writes                                                         |
+| `destination` | `DestinationStream`                                                                                                                      | stdout                                          | Custom Pino stream (files, stderr, memory buffers)                                |
+| `redact`      | `false \| string[] \| { paths: string[]; censor?: string; remove?: boolean } \| { extend: string[]; censor?: string; remove?: boolean }` | `DEFAULT_REDACT_PATHS`                          | `string[]` or `{ paths }` **replaces** defaults; `{ extend }` appends to defaults |
+| `mixin`       | `() => Record<string, unknown>`                                                                                                          | —                                               | Dynamic per-log fields (e.g. `createLogContext().mixin`)                          |
+| `errorMode`   | `"full" \| "safe"`                                                                                                                       | `"full"`                                        | `"safe"` logs only `{ type, code, cause? }` and strips messages/stacks            |
+| `env`         | `Record<string, string \| undefined>`                                                                                                    | `process.env`                                   | Deterministic env map override for tests                                          |
 
 ### `LoggerClass` Methods & Properties
 
@@ -114,27 +114,32 @@ Options passed to `createLogger(options)` always take precedence over environmen
 - Top-level and 1-level nested lowercase and Title-Case HTTP headers (which covers `headers.*`): `authorization`/`Authorization`, `cookie`/`Cookie`, `set-cookie`/`Set-Cookie`, `x-api-key`/`X-Api-Key`, `proxy-authorization`/`Proxy-Authorization`.
 - Nested HTTP request/response headers: `req.headers.*` and `res.headers["set-cookie"]`/`res.headers["Set-Cookie"]`.
 
-> **Note:** Passing an array or object to `redact` **replaces** `DEFAULT_REDACT_PATHS`. Spread `DEFAULT_REDACT_PATHS` whenever you want to extend defaults.
+> **Note:** Passing a `string[]` or `{ paths }` to `redact` **replaces** `DEFAULT_REDACT_PATHS`. Use `{ extend: [...] }` (or spread `DEFAULT_REDACT_PATHS`) whenever you want to keep default redaction active.
 
 ```ts
 import { DEFAULT_REDACT_PATHS, createLogger, safeError } from "@we-are-singular/logger"
 
-// Extend default redaction paths.
+// Append custom paths while keeping DEFAULT_REDACT_PATHS active.
 const logger = createLogger({
   app: "Payments",
-  redact: [...DEFAULT_REDACT_PATHS, "billing.iban"],
+  redact: { extend: ["billing.iban"] },
 })
 
 // Remove redacted keys entirely instead of replacing with "[REDACTED]".
 const strippedLogger = createLogger({
-  redact: { paths: [...DEFAULT_REDACT_PATHS], remove: true },
+  redact: { extend: [], remove: true },
+})
+
+// Or replace defaults explicitly when needed.
+const customOnlyLogger = createLogger({
+  redact: [...DEFAULT_REDACT_PATHS, "billing.iban"],
 })
 
 // Disable redaction explicitly when needed.
 const rawLogger = createLogger({ redact: false })
 
 // Opt-in safe error mode: recursively replaces Error instances in payloads, arrays, bindings,
-// mixins, Fastify route errors, and NestJS forRoot() errors with { type, code } only.
+// mixins, Fastify route errors, and NestJS forRoot() errors with { type, code, cause? } only.
 const strictLogger = createLogger({ app: "Auth", errorMode: "safe" })
 
 // Or sanitize individual errors explicitly in default ("full") mode.
