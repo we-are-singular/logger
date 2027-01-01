@@ -14,6 +14,9 @@ const VALID_LEVELS: ReadonlySet<string> = new Set<LogLevel>([
 /** Default replacement token for redacted values. */
 export const DEFAULT_REDACT_CENSOR = "[REDACTED]"
 
+/** Maximum nested `Error.cause` chain depth preserved by {@link safeError}. */
+const MAX_SAFE_ERROR_CAUSE_DEPTH = 5
+
 const SENSITIVE_KEYS = [
   "password",
   "passphrase",
@@ -165,15 +168,17 @@ export function resolveRedact(redact: RedactOption | undefined): ResolvedRedact 
     }
   }
 
+  const paths = "extend" in redact ? [...new Set([...DEFAULT_REDACT_PATHS, ...redact.extend])] : [...redact.paths]
+
   if (redact.remove === true) {
     return {
-      paths: [...redact.paths],
+      paths,
       remove: true,
     }
   }
 
   return {
-    paths: [...redact.paths],
+    paths,
     censor: redact.censor ?? DEFAULT_REDACT_CENSOR,
     ...(redact.remove !== undefined ? { remove: redact.remove } : {}),
   }
@@ -215,18 +220,30 @@ export function isPlainObject(value: unknown): value is LogData {
 }
 
 /**
- * Extract only non-sensitive error metadata (`type` and optional `code`) without exposing
- * `Error.message` or stack traces that may contain credentials, SQL, or URLs.
+ * Extract only non-sensitive error metadata (`type`, optional `code`, and cycle-safe sanitized
+ * `cause` chain) without exposing `Error.message` or stack traces that may contain credentials,
+ * SQL, or URLs.
  */
 export function safeError(error: unknown): SafeError {
+  return sanitizeErrorChain(error, new WeakSet<object>(), 0)
+}
+
+function sanitizeErrorChain(error: unknown, seen: WeakSet<object>, depth: number): SafeError {
   if (isErrorInstance(error)) {
+    seen.add(error)
     const ctorName = typeof error.constructor?.name === "string" ? error.constructor.name : ""
     const type = error.name || ctorName || "Error"
     const code = extractErrorCode(error)
-    return code !== undefined ? { type, code } : { type }
+    const cause = sanitizeErrorCause(error, seen, depth)
+    return {
+      type,
+      ...(code !== undefined ? { code } : {}),
+      ...(cause !== undefined ? { cause } : {}),
+    }
   }
 
   if (typeof error === "object" && error !== null) {
+    seen.add(error)
     const record = error as Record<string, unknown>
     let type = "UnknownError"
     if (typeof record.name === "string" && record.name.length > 0) {
@@ -235,10 +252,44 @@ export function safeError(error: unknown): SafeError {
       type = record.type
     }
     const code = extractErrorCode(record)
-    return code !== undefined ? { type, code } : { type }
+    const cause = sanitizeErrorCause(record, seen, depth)
+    return {
+      type,
+      ...(code !== undefined ? { code } : {}),
+      ...(cause !== undefined ? { cause } : {}),
+    }
   }
 
   return { type: typeof error === "string" ? "StringError" : "UnknownError" }
+}
+
+function sanitizeErrorCause(source: object, seen: WeakSet<object>, depth: number): SafeError | undefined {
+  if (depth >= MAX_SAFE_ERROR_CAUSE_DEPTH) {
+    return undefined
+  }
+
+  const rawCause = extractErrorCause(source)
+  if (rawCause === undefined || rawCause === null) {
+    return undefined
+  }
+
+  if (typeof rawCause === "object" && seen.has(rawCause)) {
+    return undefined
+  }
+
+  return sanitizeErrorChain(rawCause, seen, depth + 1)
+}
+
+function extractErrorCause(source: object): unknown {
+  try {
+    if (!("cause" in source)) {
+      return undefined
+    }
+    return (source as { cause?: unknown }).cause
+  } catch {
+    // Never throw from a getter while logging an error.
+    return undefined
+  }
 }
 
 /**
@@ -270,6 +321,20 @@ function extractErrorCode(source: object): string | undefined {
   }
 
   return undefined
+}
+
+function clonePlainObject(source: LogData): LogData {
+  // Preserve null prototypes and define own data properties so "__proto__" keys never mutate prototypes.
+  const clone = Object.create(Object.getPrototypeOf(source) as object | null) as LogData
+  for (const [key, val] of Object.entries(source)) {
+    Object.defineProperty(clone, key, {
+      value: val,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    })
+  }
+  return clone
 }
 
 /**
@@ -312,8 +377,13 @@ export function sanitizeSafeValue(value: unknown, seen = new WeakSet<object>()):
   for (const [key, item] of Object.entries(value)) {
     const next = sanitizeSafeValue(item, seen)
     if (next !== item) {
-      sanitized ??= { ...value }
-      sanitized[key] = next
+      sanitized ??= clonePlainObject(value)
+      Object.defineProperty(sanitized, key, {
+        value: next,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      })
     }
   }
 

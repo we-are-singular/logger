@@ -145,22 +145,48 @@ describe("security and redaction", () => {
     })
   })
 
-  it("supports extending DEFAULT_REDACT_PATHS with custom paths", () => {
-    const { logger, records } = createMemoryLogger({
+  it("supports extending DEFAULT_REDACT_PATHS via spread or additive redact.extend", () => {
+    const spread = createMemoryLogger({
       redact: [...DEFAULT_REDACT_PATHS, "customSecret", "billing.iban"],
     })
 
-    logger.info("extended redaction", {
+    spread.logger.info("extended redaction", {
       password: "secret-password",
       customSecret: "top-secret",
       billing: { iban: "DE89370400440532013000", currency: "EUR" },
     })
 
-    expect(records[0]).toMatchObject({
+    expect(spread.records[0]).toMatchObject({
       password: "[REDACTED]",
       customSecret: "[REDACTED]",
       billing: { iban: "[REDACTED]", currency: "EUR" },
     })
+
+    const additive = createMemoryLogger({
+      redact: { extend: ["password", "customSecret", "billing.iban"], censor: "***" },
+    })
+    additive.logger.info("additive extend", {
+      password: "secret-password",
+      token: "default-still-redacted",
+      customSecret: "top-secret",
+      billing: { iban: "DE89370400440532013000", currency: "EUR" },
+    })
+    expect(additive.records[0]).toMatchObject({
+      password: "***",
+      token: "***",
+      customSecret: "***",
+      billing: { iban: "***", currency: "EUR" },
+    })
+
+    const additiveRemoved = createMemoryLogger({
+      redact: { extend: ["billing.iban"], remove: true },
+    })
+    additiveRemoved.logger.info("additive remove", {
+      password: "secret-password",
+      billing: { iban: "DE89370400440532013000", currency: "EUR" },
+    })
+    expect(additiveRemoved.records[0]).not.toHaveProperty("password")
+    expect(additiveRemoved.records[0]?.billing).toEqual({ currency: "EUR" })
   })
 
   it("supports custom censor and remove modes", () => {

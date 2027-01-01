@@ -38,12 +38,19 @@ export type LogDataInput = LogData | (() => LogData)
 export interface SafeError {
   type: string
   code?: string
+  cause?: SafeError
 }
 
 /**
  * Redaction configuration accepted by {@link LoggerOptions.redact}.
+ * Pass `paths` (or a `string[]`) to replace defaults, `extend` to append to `DEFAULT_REDACT_PATHS`,
+ * or `false` to disable redaction.
  */
-export type RedactOption = false | string[] | { paths: string[]; censor?: string; remove?: boolean }
+export type RedactOption =
+  | false
+  | string[]
+  | { paths: string[]; censor?: string; remove?: boolean }
+  | { extend: string[]; censor?: string; remove?: boolean }
 
 /**
  * Configuration options for {@link createLogger} and {@link LoggerClass}.
@@ -66,8 +73,8 @@ export interface LoggerOptions {
   /** Custom Pino destination stream for testing, files, or stderr routing. */
   destination?: DestinationStream
   /**
-   * Replaces `DEFAULT_REDACT_PATHS` when an array or object is supplied; pass `false` to disable redaction.
-   * To extend defaults, spread `[...DEFAULT_REDACT_PATHS, "customField"]`.
+   * Passing a `string[]` or `{ paths }` replaces `DEFAULT_REDACT_PATHS`; pass `{ extend: [...] }`
+   * to append to defaults without losing them, or `false` to disable redaction.
    */
   redact?: RedactOption
   /** Optional Pino mixin hook invoked on every log entry (e.g. AsyncLocalStorage correlation IDs). */

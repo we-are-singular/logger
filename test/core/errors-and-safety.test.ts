@@ -1,4 +1,5 @@
 import vm from "node:vm"
+import { sanitizeSafeValue } from "../../src/core/config"
 import { createMemoryLogger, safeError } from "../../src/index"
 
 class DatabaseConnectionError extends Error {
@@ -137,6 +138,97 @@ describe("error serialization and non-object safety", () => {
     expect(safeError("secret error string")).toEqual({ type: "StringError" })
     expect(safeError(null)).toEqual({ type: "UnknownError" })
     expect(safeError(42)).toEqual({ type: "UnknownError" })
+  })
+
+  it("preserves cycle-safe, depth-capped sanitized Error.cause chains in safeError()", () => {
+    const rootCause = Object.assign(new TypeError("postgres://user:SECRET@db/prod"), { code: "ECONNREFUSED" })
+    const midErr = Object.assign(new Error("query failed: SECRET_SQL", { cause: rootCause }), { code: "E_QUERY" })
+    const topErr = Object.assign(new Error("request failed", { cause: midErr }), { code: "E_HTTP" })
+
+    const sanitized = safeError(topErr)
+    expect(sanitized).toEqual({
+      type: "Error",
+      code: "E_HTTP",
+      cause: {
+        type: "Error",
+        code: "E_QUERY",
+        cause: {
+          type: "TypeError",
+          code: "ECONNREFUSED",
+        },
+      },
+    })
+    expect(JSON.stringify(sanitized)).not.toContain("SECRET")
+
+    // String and plain-object causes are sanitized without leaking secrets; null/undefined causes are omitted.
+    expect(safeError(new Error("outer", { cause: "secret://token" }))).toEqual({
+      type: "Error",
+      cause: { type: "StringError" },
+    })
+    expect(safeError(new Error("outer", { cause: { name: "PgError", code: "28P01", message: "secret" } }))).toEqual({
+      type: "Error",
+      cause: { type: "PgError", code: "28P01" },
+    })
+    expect(safeError(new Error("no cause", { cause: null }))).toEqual({ type: "Error" })
+
+    // Throwing cause getters never break safeError().
+    const throwingCauseErr = new Error("outer")
+    Object.defineProperty(throwingCauseErr, "cause", {
+      get() {
+        throw new Error("getter exploded")
+      },
+    })
+    expect(safeError(throwingCauseErr)).toEqual({ type: "Error" })
+
+    // Cyclic cause chains terminate cleanly.
+    const cyclicA = new Error("a") as Error & { cause?: unknown }
+    const cyclicB = new Error("b", { cause: cyclicA })
+    cyclicA.cause = cyclicB
+    expect(safeError(cyclicA)).toEqual({
+      type: "Error",
+      cause: { type: "Error" },
+    })
+
+    // Depth is capped at 5 nested causes.
+    let chain = Object.assign(new Error("leaf"), { code: "L6" })
+    for (let i = 5; i >= 0; i -= 1) {
+      chain = Object.assign(new Error(`level-${i}`, { cause: chain }), { code: `L${i}` })
+    }
+    const capped = safeError(chain)
+    expect(capped.code).toBe("L0")
+    expect(capped.cause?.cause?.cause?.cause?.cause?.code).toBe("L5")
+    expect(capped.cause?.cause?.cause?.cause?.cause?.cause).toBeUndefined()
+  })
+
+  it("preserves null prototypes and safe __proto__ data properties in sanitizeSafeValue()", () => {
+    const nullProto = Object.create(null) as Record<string, unknown>
+    const err = Object.assign(new Error("secret://proto"), { code: "E_PROTO" })
+    Object.defineProperty(nullProto, "__proto__", {
+      value: err,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    })
+    nullProto.ok = true
+
+    const sanitized = sanitizeSafeValue(nullProto) as Record<string, unknown>
+    expect(Object.getPrototypeOf(sanitized)).toBeNull()
+    expect(Object.hasOwn(sanitized, "__proto__")).toBe(true)
+    expect(sanitized["__proto__"]).toEqual({ type: "Error", code: "E_PROTO" })
+    expect(sanitized.ok).toBe(true)
+
+    const standardProto: Record<string, unknown> = {}
+    Object.defineProperty(standardProto, "__proto__", {
+      value: err,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    })
+    const sanitizedStandard = sanitizeSafeValue(standardProto) as Record<string, unknown>
+    expect(Object.getPrototypeOf(sanitizedStandard)).toBe(Object.prototype)
+    expect(Object.hasOwn(sanitizedStandard, "__proto__")).toBe(true)
+    expect(sanitizedStandard["__proto__"]).toEqual({ type: "Error", code: "E_PROTO" })
+    expect(JSON.stringify(sanitizedStandard)).not.toContain("secret://proto")
   })
 
   it("safely wraps runtime primitives, null, arrays, and built-in value objects without corrupting JSON output", () => {
