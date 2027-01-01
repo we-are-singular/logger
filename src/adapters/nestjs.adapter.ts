@@ -28,9 +28,29 @@ function isStackString(value: unknown): value is string {
   return typeof value === "string" && STACK_LINE_PATTERN.test(value)
 }
 
+function isErrorLikeObject(value: LogData): boolean {
+  if (typeof value.stack === "string") {
+    return true
+  }
+  if (typeof value.message !== "string") {
+    return false
+  }
+  if (typeof value.name === "string" && value.name.endsWith("Error")) {
+    return true
+  }
+  const hasCode =
+    (typeof value.code === "string" && value.code.length > 0) ||
+    (typeof value.code === "number" && Number.isFinite(value.code))
+  const hasErrorType =
+    (typeof value.name === "string" && value.name.length > 0) ||
+    (typeof value.type === "string" && value.type.length > 0)
+  return hasCode && hasErrorType
+}
+
 function formatNestMessage(
   message: unknown,
-  errorMode: ErrorMode
+  errorMode: ErrorMode,
+  isErrorLevel = false
 ): { text: string | undefined; objectPayload?: LogData } {
   if (isErrorInstance(message)) {
     return { text: errorMode === "safe" ? safeError(message).type : message.message }
@@ -39,6 +59,11 @@ function formatNestMessage(
     return { text: message }
   }
   if (isPlainObject(message)) {
+    // Scrub error-like plain objects on error/fatal calls in safe mode so serialized errors cannot leak message/stack.
+    if (isErrorLevel && errorMode === "safe" && isErrorLikeObject(message)) {
+      const sanitized = safeError(message)
+      return { text: sanitized.type, objectPayload: { err: sanitized } }
+    }
     if (typeof message.message === "string") {
       const { message: extracted, ...rest } = message
       return {
@@ -196,9 +221,7 @@ export class NestJSLoggerAdapter {
   forRoot(): NestLoggerService {
     const emit = (level: ActiveLogLevel, text: string | undefined, data: LogData) => {
       if (text === undefined) {
-        if (this.logger.isLevelEnabled(level)) {
-          this.logger.pino[level](normalizeLogData(data, this.logger.errorMode))
-        }
+        this.logger.pino[level](normalizeLogData(data, this.logger.errorMode))
         return
       }
       this.logger[level](text, Object.keys(data).length > 0 ? data : undefined)
@@ -207,6 +230,9 @@ export class NestJSLoggerAdapter {
     const forwardStandard =
       (level: ActiveLogLevel) =>
       (message: unknown, ...optionalParams: unknown[]) => {
+        if (!this.logger.isLevelEnabled(level)) {
+          return
+        }
         const formatted = formatNestMessage(message, this.logger.errorMode)
         const parsed = parseStandardParams(optionalParams)
         const data: LogData = {
@@ -220,7 +246,10 @@ export class NestJSLoggerAdapter {
     const forwardError =
       (level: "error" | "fatal") =>
       (message: unknown, ...optionalParams: unknown[]) => {
-        const formatted = formatNestMessage(message, this.logger.errorMode)
+        if (!this.logger.isLevelEnabled(level)) {
+          return
+        }
+        const formatted = formatNestMessage(message, this.logger.errorMode, true)
         const parsed = parseErrorParams(message, optionalParams, this.logger.errorMode)
         const data: LogData = {
           ...formatted.objectPayload,

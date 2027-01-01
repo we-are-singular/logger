@@ -183,6 +183,90 @@ describe("NestJS logger adapter", () => {
     })
   })
 
+  it("scrubs error-like plain objects in errorMode: safe without breaking structured non-error objects", () => {
+    const { logger, records } = createMemoryLogger({ errorMode: "safe", level: "trace" })
+    const nestRoot = createNestJSLogger(logger).forRoot()
+
+    nestRoot.error(
+      {
+        name: "DbErr",
+        code: "28P01",
+        message: "postgres://admin:SECRET_PLAIN@db/prod",
+        stack: "DbErr: secret\n    at db.ts:1:1",
+      },
+      "DbService"
+    )
+    nestRoot.fatal?.({ name: "DatabaseError", message: "SECRET_FATAL_OBJ" }, "Bootstrap")
+    nestRoot.error({ message: "SECRET_STACK_ONLY", stack: "Error: boom\n    at worker.ts:9:2" }, "Worker")
+    // Non-error structured objects keep their message even on error() and log().
+    nestRoot.error({ message: "Checkout rejected", orderId: "ord-1" }, "CheckoutService")
+    nestRoot.log({ name: "Alice", code: "OK", message: "User signed in" }, "AuthService")
+
+    expect(records).toHaveLength(5)
+    const serialized = JSON.stringify(records)
+    expect(serialized).not.toContain("SECRET_PLAIN")
+    expect(serialized).not.toContain("SECRET_FATAL_OBJ")
+    expect(serialized).not.toContain("SECRET_STACK_ONLY")
+    expect(serialized).not.toContain('"stack"')
+
+    expect(records[0]).toMatchObject({
+      level: "error",
+      message: "DbErr",
+      context: "DbService",
+      err: { type: "DbErr", code: "28P01" },
+    })
+    expect(records[1]).toMatchObject({
+      level: "fatal",
+      message: "DatabaseError",
+      context: "Bootstrap",
+      err: { type: "DatabaseError" },
+    })
+    expect(records[2]).toMatchObject({
+      level: "error",
+      message: "UnknownError",
+      context: "Worker",
+      err: { type: "UnknownError" },
+    })
+    expect(records[3]).toMatchObject({
+      level: "error",
+      message: "Checkout rejected",
+      orderId: "ord-1",
+      context: "CheckoutService",
+    })
+    expect(records[4]).toMatchObject({
+      level: "info",
+      message: "User signed in",
+      name: "Alice",
+      code: "OK",
+      context: "AuthService",
+    })
+  })
+
+  it("short-circuits disabled levels in forRoot() without inspecting message objects", () => {
+    const { logger, records } = createMemoryLogger({ level: "warn" })
+    const nestRoot = createNestJSLogger(logger).forRoot()
+    const spyGetter = vi.fn<() => string>(() => "should not evaluate")
+    const lazyMessage = Object.defineProperty({}, "message", {
+      enumerable: true,
+      get: spyGetter,
+    })
+
+    nestRoot.log(lazyMessage, "SkippedCtx")
+    nestRoot.debug?.(lazyMessage, "SkippedCtx")
+    nestRoot.verbose?.(lazyMessage, "SkippedCtx")
+
+    expect(spyGetter).not.toHaveBeenCalled()
+    expect(records).toHaveLength(0)
+
+    const silent = createMemoryLogger({ level: "silent" })
+    const silentNest = createNestJSLogger(silent.logger).forRoot()
+    silentNest.error(lazyMessage, "SkippedErr")
+    silentNest.fatal?.(lazyMessage, "SkippedFatal")
+
+    expect(spyGetter).not.toHaveBeenCalled()
+    expect(silent.records).toHaveLength(0)
+  })
+
   it("maps direct NestJS forRoot() calls cleanly", () => {
     const { logger, records } = createMemoryLogger({ level: "trace" })
     const nestRoot = new NestJSLoggerAdapter(logger).forRoot()
