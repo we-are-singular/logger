@@ -292,6 +292,7 @@ npm run test:coverage
 npm run build
 npm run test:smoke
 npm run check:pkg
+npm audit --omit=dev --audit-level=moderate
 ```
 
 To cut and publish a release from `main` (runs formatting, lint, tests, build, smoke tests, and `publint` automatically via `release-it`):
