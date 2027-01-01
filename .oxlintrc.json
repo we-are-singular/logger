@@ -132,6 +132,8 @@
         "vitest/prefer-to-be-falsy": "off",
         "vitest/prefer-lowercase-title": "off",
         "vitest/no-hooks": "off",
+        "vitest/padding-around-all": "off",
+        "vitest/padding-around-expect-groups": "off",
         "unicorn/no-null": "off",
         "import/no-namespace": "off",
         "oxc/no-async-endpoint-handlers": "off"
